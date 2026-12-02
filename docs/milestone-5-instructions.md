@@ -86,13 +86,11 @@ Once RM shows `ready: S1, S2, S3`, start C1, C2 and C3 in three separate termina
 .venv/bin/python -m ft_system.client.main --config configs/m5.active.distributed.toml --client-id C3 --interval 0.2
 ```
 
-## Three fault rounds
+### Active demo
 
 In each round, press `Control+C` in the target **server window**, or click its red close button and confirm **Terminate**. Keep the LFDs and clients running. While RM shows two members, **A** shows the TA a fresh reply in each of C1, C2 and C3. A calls the next round only when RM again shows **`ready: S1, S2, S3`**.
 
 The first fault stops the server you started by hand. Each recovery opens a new Terminal window on the same Mac. Choose **Allow** if macOS asks for permission to control Terminal. Both the original and replacement windows show colored events, and the same log file accumulates plain-text copies.
-
-### Active demo
 
 Start once all three clients have received replies. The TA can choose any replica for the first round. This example starts with S2 on C.
 
@@ -100,15 +98,77 @@ Start once all three clients have received replies. The TA can choose any replic
 2. **C stops S2 again in the new window from round one.** Watch the next replacement log requests while unready. On receipt of a checkpoint it replays outstanding requests and resumes replies. The `installed checkpoint` line confirms the state transfer completed.
 3. **D stops a different replica, S3.** D shows S3 restarting automatically and recovering its state. A confirms all three replicas are ready. Each client delivers one reply per request. The other replicas return the same value and the client logs `Discarded duplicate reply`.
 
+## Start the passive demo
+
+If Active is running, stop the three clients first, then RM, then the three LFDs. Each LFD stops the replacement it owns. Press `Control+C` in any original server window still running, then stop GFD.
+
+**A** opens two terminals. Start RM first, then GFD, running one line in each terminal. Both should show `0 members`.
+
+```bash
+.venv/bin/python -m ft_system.rm.main --config configs/m5.passive.distributed.toml
+.venv/bin/python -m ft_system.gfd.main --config configs/m5.passive.distributed.toml
+```
+
+**B, C and D** can each check connectivity to A. Replace the example IP with A's actual IP. Port 7300 is RM and 7200 is GFD. Both commands should report `succeeded` or `open`.
+
+```bash
+nc -vz 192.168.1.42 7300
+nc -vz 192.168.1.42 7200
+```
+
+**Start all three LFDs.** B, C and D each run their own command in a Terminal window, in any order.
+
+```bash
+# B
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD1 --replica-log logs/m5-passive/S1.log
+```
+
+```bash
+# C
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD2 --replica-log logs/m5-passive/S2.log
+```
+
+```bash
+# D
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD3 --replica-log logs/m5-passive/S3.log
+```
+
+**A shows the initial state.** Check for `LFD1 registered`, `LFD2 registered` and `LFD3 registered` on RM and all three registrations on GFD. You can pause here to show the TA `0 members`.
+
+**Start the chosen primary's server first.** Leave the LFDs running and open a second terminal on B, C and D. Wait until RM shows that the chosen replica is primary and ready before starting the other two. For example, if the TA chooses S2, C runs the S2 command first. Once A sees `ready: S2` and `primary: S2`, B and D start S1 and S3.
+
+```bash
+# B
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S1 --log-file logs/m5-passive/S1.log
+# C
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S2 --log-file logs/m5-passive/S2.log
+# D
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S3 --log-file logs/m5-passive/S3.log
+```
+
+Once RM shows `ready: S1, S2, S3`, **A** starts C1, C2 and C3 in three separate terminals.
+
+```bash
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C1 --interval 0.2
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C2 --interval 0.2
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C3 --interval 0.2
+```
+
 ### Passive demo
 
-Shut down Active in the order **three clients → RM → three LFDs → surviving manually started servers → GFD**. Each LFD stops the replacement it owns. Press `Control+C` in any original server window still running.
+Before the first round, A shows a reply in each client window, and the operator on the initial primary shows it sending checkpoints to both backups. In each round, press `Control+C` in the target **server window** and keep the LFDs and clients running. While RM shows two members, A shows a fresh reply in each client. Wait for RM to show `ready: S1, S2, S3` again before starting the next round.
 
-Repeat the commands above with `m5.passive.distributed.toml` in place of `m5.active.distributed.toml` and use `logs/m5-passive/` for both log options. Start RM, GFD and all three LFDs and show zero members. To make S1 primary, B **starts server S1 by hand first**. Wait for RM to show S1 as primary and ready before C and D start S2 and S3. To choose S2 or S3, start that server first instead. Once all three replicas are ready, A starts the clients. Before round one, show replies from all three clients and S1 sending checkpoints to S2 and S3.
+1. **Stop the initial primary.** A identifies the new primary in RM and shows `primary changed` followed by replies in all three clients. The new primary continues sending checkpoints. On the original primary's Mac, show `role = backup` and `installed checkpoint` in the replacement window.
+2. **Stop that same replica again.** Press `Control+C` in the window that opened in round one. The current primary keeps replying and sending checkpoints to the remaining backup. The stopped replica returns as a backup again.
+3. **Stop the other backup.** A checks the current primary in RM and picks the backup that was still running throughout the first two rounds. Its operator shows `installed checkpoint` in the replacement window. A confirms all three replicas are ready.
 
-1. **B stops primary S1.** A identifies the newly elected primary in RM and shows `primary changed` followed by replies in all three clients. The new primary keeps sending checkpoints. B shows `role = backup` and `installed checkpoint` in the new S1 window.
-2. **B stops S1 again in its new window.** This time S1 is the recovered backup. The current primary keeps replying and sending checkpoints to the other backup. B shows S1 returning automatically as a backup again.
-3. **A checks RM and names the other backup to stop.** If S2 is primary, D stops S3. If S3 is primary, C stops S2. That operator shows the replacement installing a checkpoint. A confirms all three replicas are ready, then the team shuts down in the order above.
+For example, if S2 is the initial primary and S1 takes over, the three stops are **S2 on C → the new S2 window on C → S3 on D**. After the demo, follow the shutdown order at the start of the passive section.
 
 ### Passive consistency and latency
 

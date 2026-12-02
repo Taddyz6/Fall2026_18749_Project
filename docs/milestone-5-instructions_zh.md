@@ -86,13 +86,11 @@ nc -vz 192.168.1.42 7200
 .venv/bin/python -m ft_system.client.main --config configs/m5.active.distributed.toml --client-id C3 --interval 0.2
 ```
 
-## 三轮故障
+### Active 演示
 
 每轮在目标 **server 窗口**按 `Control+C`，或点红色关闭按钮并确认“终止”。保持 LFD 和客户端运行。**A** 在 RM 只剩两个成员时，给 TA 看 C1、C2、C3 各自收到的新回复。等 RM 再次显示 **`ready: S1, S2, S3`**，A 再通知开始下一轮。
 
 第一次停的是亲手启动的进程。之后每次恢复，LFD 都在该机另开一个 Terminal 窗口。macOS 首次询问是否允许控制“终端”时，点**允许**。原窗口和恢复窗口都按事件类型显示颜色，同一份 `.log` 文件追加纯文本，方便搜索。
-
-### Active 演示
 
 三个客户端都收到回复后开始。第一轮可任选副本，下面以 C 上的 S2 为例。
 
@@ -100,15 +98,77 @@ nc -vz 192.168.1.42 7200
 2. **C 在第一轮弹出的新窗口里再停一次 S2。** 看第二次弹出的窗口。S2 未就绪时先记录请求，收到 checkpoint 后补处理积压请求并恢复回复。日志中的 `installed checkpoint` 确认这次状态同步已完成。
 3. **D 停另一个副本 S3。** D 展示 S3 自动重启并同步状态。A 确认三个副本都 ready。客户端对同一请求只采纳一个回复，其余副本的回复值一致，日志显示 `Discarded duplicate reply`。
 
+## 启动 Passive
+
+如果刚演示完 Active，先按 **三个客户端 → RM → 三个 LFD → 仍在运行的手动启动的 server → GFD** 的顺序停机。LFD 退出时会关闭它自动重启的副本。仍在原窗口运行的 server 由该机组员按 `Control+C` 关闭。
+
+**A** 开两个终端，先启动 RM，再启动 GFD，每个终端执行一行。两个窗口都应显示 `0 members`。
+
+```bash
+.venv/bin/python -m ft_system.rm.main --config configs/m5.passive.distributed.toml
+.venv/bin/python -m ft_system.gfd.main --config configs/m5.passive.distributed.toml
+```
+
+**B/C/D** 可分别检查到 A 的连接。把示例 IP 换成 A 的实际 IP。7300 对应 RM，7200 对应 GFD，两行都应显示 `succeeded` 或 `open`。
+
+```bash
+nc -vz 192.168.1.42 7300
+nc -vz 192.168.1.42 7200
+```
+
+**先开三个 LFD。** B/C/D 分别在自己的终端执行本机的命令，顺序不限。
+
+```bash
+# B
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD1 --replica-log logs/m5-passive/S1.log
+```
+
+```bash
+# C
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD2 --replica-log logs/m5-passive/S2.log
+```
+
+```bash
+# D
+.venv/bin/python -m ft_system.lfd.main \
+  --config configs/m5.passive.distributed.toml \
+  --lfd-id LFD3 --replica-log logs/m5-passive/S3.log
+```
+
+**A 展示初始状态。** 在 RM 窗口确认 `LFD1 registered`、`LFD2 registered` 和 `LFD3 registered`。GFD 也已登记三个 LFD。此时可以停在 `0 members` 给 TA 看。
+
+**手动开三个 server，先开指定的初始主。** B/C/D 保留 LFD 窗口，各开一个新终端。初始主所在的组员先执行自己那一行，等 A 在 RM 确认它是主且 ready，再启动另外两个。例如选 S2 当主，就由 C 先开 S2，等 RM 显示 `ready: S2` 和 `primary: S2`，B 和 D 再开 S1 和 S3。
+
+```bash
+# B
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S1 --log-file logs/m5-passive/S1.log
+# C
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S2 --log-file logs/m5-passive/S2.log
+# D
+.venv/bin/python -m ft_system.server.main --config configs/m5.passive.distributed.toml --server-id S3 --log-file logs/m5-passive/S3.log
+```
+
+**A** 确认 RM 显示 `ready: S1, S2, S3` 后，在三个独立终端分别启动 C1、C2、C3。
+
+```bash
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C1 --interval 0.2
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C2 --interval 0.2
+.venv/bin/python -m ft_system.client.main --config configs/m5.passive.distributed.toml --client-id C3 --interval 0.2
+```
+
 ### Passive 演示
 
-先按 **三个客户端 → RM → 三个 LFD → 仍在运行的手动启动的 server → GFD** 停掉 Active。LFD 退出时会关闭它自动重启的副本。仍在原窗口运行的副本由该机组员按 `Control+C` 关闭。
+开始前，A 展示三个客户端各自收到的回复，初始主所在的组员展示它向两个 backup 发送 checkpoint。每轮都在目标 **server 窗口**按 `Control+C`，保持 LFD 和客户端运行。RM 只剩两个成员时，A 展示三个客户端各自收到的新回复。等 RM 再次显示 `ready: S1, S2, S3`，再开始下一轮。
 
-用上面相同的命令启动 Passive，把每条命令里的 `m5.active.distributed.toml` 换成 `m5.passive.distributed.toml`，把日志目录换成 `logs/m5-passive/`。仍然先开 RM、GFD 和全部 LFD，展示零成员。要让 S1 当初始主，就由 B **先手动启动 S1**，等 RM 显示 S1 是主且 ready，再让 C 和 D 启动 S2 和 S3。要指定 S2 或 S3 当主，就先启动对应的 server。三个副本 ready 后，A 开三个客户端。第一轮前，A 展示三个客户端都有回复，B 展示 S1 向 S2、S3 发 checkpoint。
+1. **停初始主。** A 在 RM 窗口指出谁接任，在三个客户端展示 `primary changed` 和后续回复。新主继续发 checkpoint。原主所在的组员在自动弹出的窗口展示 `role = backup` 和 `installed checkpoint`。
+2. **再停刚恢复的同一个副本。** 在第一轮弹出的新窗口里按 `Control+C`。当前主继续回复客户端并给剩下的 backup 发 checkpoint。刚停的副本会再次自动恢复为 backup。
+3. **停另一个 backup。** A 根据 RM 的当前主，从两个 backup 中选出前两轮没停过的那个。该机组员展示新窗口中的 `installed checkpoint`，A 确认三个副本都已 ready。
 
-1. **B 停主副本 S1。** A 指出 RM 选出的新主，展示三个客户端的 `primary changed` 和后续回复。新主继续发 checkpoint。B 展示恢复的 S1 打印 `role = backup` 和 `installed checkpoint`。
-2. **B 在新窗口里再停一次 S1。** 这次停的是刚恢复的 backup。当前主继续回复、向另一个 backup 发 checkpoint。B 展示 S1 再次自动恢复为 backup。
-3. **A 根据 RM 的当前主指定另一个 backup。** 新主是 S2，就由 D 停 S3。新主是 S3，就由 C 停 S2。该机展示新 backup 安装 checkpoint，A 确认三个副本都 ready，再按上面的顺序停机。
+例如，若初始主是 S2、S1 接任，三轮依次是 **C 停 S2 → C 停新窗口里的 S2 → D 停 S3**。演示结束后，按「启动 Passive」开头的顺序停机。
 
 ### Passive 的一致性与延迟
 
