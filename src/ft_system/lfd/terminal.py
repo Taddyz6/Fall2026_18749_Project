@@ -70,10 +70,11 @@ async def launch_terminal(argv: list[str], pythonpath: str, log_path: Path, titl
         listener.listen(1)
         listener.setblocking(False)
         command = shlex.join(["/usr/bin/env", f"PYTHONPATH={pythonpath}", "PYTHONUNBUFFERED=1",
-                              sys.executable, "-m", "ft_system.lfd.terminal", address, *argv])
-        # Replace the terminal's shell with the server itself. tee copies output
-        # but never owns the foreground job that receives interrupts and hangups.
-        foreground = f"exec {command} > >(/usr/bin/tee -ai {shlex.quote(str(log_path))}) 2>&1"
+                              sys.executable, "-m", "ft_system.lfd.terminal", address,
+                              *argv, "--log-file", str(log_path)])
+        # Keep stdout attached to the terminal for color. The server mirrors events
+        # to its plain log; tee captures diagnostics from stderr in the same file.
+        foreground = f"exec {command} 2> >(/usr/bin/tee -ai {shlex.quote(str(log_path))} >&2)"
         try:
             async with asyncio.timeout(30):
                 await _open_window("exec " + shlex.join(["/bin/bash", "-c", foreground]), title)

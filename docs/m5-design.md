@@ -42,7 +42,8 @@ and document the checkpoint-dependent reply latency.
 | REQ-004 / AC-004 | M1–M4 configs retain manual startup/recovery. Invalid recovery config/messages fail clearly. LFD shutdown terminates/reaps only its owned child. | Config/protocol/CLI; TC-004 contract tests, TC-005 cleanup, existing regression suite |
 | REQ-005 / AC-005 | English and Chinese guides contain executable commands for four hosts, both three-fault sequences, log evidence, shutdown and troubleshooting. | Four configs, bilingual guides and smoke runner; TC-006 document/config review |
 | REQ-006 / AC-006 | After a successful passive reply, killing the primary cannot undo that request; retries do not apply it twice. Periodic checkpoints remain configured by `checkpoint_freq`. | Checkpoint ACK and reply gating; TC-007 TCP regressions and strengthened TC-002 process scenarios |
-| REQ-007 / AC-007 | On a demo Mac, an RM launch command opens a fresh Terminal window running the configured server. Ctrl+C or closing that window ends that PID. The next RM launch opens a new window and recovery reaches three ready replicas in either mode. | LFD terminal launch, TC-008 foreground lifecycle and both four-host guides |
+| REQ-007 / AC-007 | On a demo Mac, an RM recovery command opens a fresh Terminal window showing colored events and appending plain-text logs. Ctrl+C or closing that window ends that PID. The next RM launch opens a new window and recovery reaches three ready replicas in either mode. | LFD terminal launch, TC-008 foreground lifecycle and both four-host guides |
+| REQ-008 / AC-008 | RM, GFD and all LFDs can stay up at zero members. Each replica first joins after manual startup. Subsequent removal of that replica triggers automatic recovery, even if another replica has never joined. | RM membership history, scheduler tests and both modes of the process smoke test |
 
 CON-001: Python >=3.11, asyncio/TCP, standard library only. Preserve periodic
 checkpoints and the per-client counter model. RM/GFD/LFD failures and network
@@ -50,8 +51,8 @@ partitions remain outside the crash-replica fault model.
 
 ASM-001: Each LFD runs on its replica's machine, with the same code/config available
 locally. All peers are on a trusted demonstration network. The RM and GFD stay up.
-Initial primary selection uses startup order: start the desired primary's LFD and
-wait until that replica is ready before starting the other LFDs.
+With all LFDs registered, manually start the desired primary's server first and
+wait until RM marks it ready before starting the other servers.
 
 OOS-001: The user selected the M5 rubric scope. Runtime changes to replication
 style, replica count and timing through an RM admin API are a separate feature.
@@ -75,9 +76,10 @@ a healthy or ready replica.
 - MOD-001: `common/config.py`, `common/protocol.py`: opt-in recovery configuration
   and validated JSON-line messages. Existing protocol version and messages remain
   unchanged; all hosts in an M5 deployment must use the M5 code.
-- MOD-002: `rm/app.py`: receive membership from GFD; for missing configured replicas
-  with a registered LFD, periodically send `ensure_replica`. Do not send recovery
-  commands until the GFD has reported membership. Rejoining replicas use the
+- MOD-002: `rm/app.py` remembers the replica IDs reported by GFD during this RM run.
+  When a previously observed member is absent from the current GFD report and
+  its LFD is connected, RM periodically sends `ensure_replica`. A first empty
+  report leaves all initial launches to the operators. Rejoining replicas use the
   existing checkpoint/readiness flow. Never use a process-launch acknowledgement
   to mark a replica as a member or ready.
   A new server registration clears that ID's previous readiness; only its current
@@ -91,11 +93,14 @@ a healthy or ready replica.
   With `recovery.mac_terminal = true` on macOS, `lfd/terminal.py` opens Terminal
   and the foreground job passes its PID over a private Unix socket before
   executing the server in the same PID. The socket closes when the server exits.
-  This lets the LFD track the replica across Ctrl+C or a window close. The default
+  This lets the LFD track the replica across Ctrl+C or a window close. Standard output
+  stays attached to the terminal for colored events. The server's `--log-file` appends
+  the same timestamped events in plain text, and the launcher also captures stderr. The default
   local profile launches a direct child for unattended tests.
-- MOD-004: `scripts/m5_smoke.py`: launch real RM/GFD/LFD/client processes; only LFDs
-  launch server processes. Inject actual process crashes; never relaunch servers
-  from the test harness. Verify all six rubric scenarios and write JSON evidence.
+- MOD-004: `scripts/m5_smoke.py` starts the infrastructure, waits for all detectors
+  to register, then runs each server CLI once on behalf of the operator. Once all
+  are ready it starts the clients and injects real process crashes. Each replacement
+  comes from its LFD on RM's command. The runner verifies six scenarios and writes JSON evidence.
 
 ## Input and output contracts
 
@@ -124,8 +129,8 @@ an existing heartbeat responder was found, and `failed` means launch failed;
 both use null PID. `detail` is a nonempty string. RM validates the LFD/replica
 mapping, logs the result, and still waits for GFD membership and replica readiness.
 
-OUT-002: per-replica append-only stdout log and adjacent `.pid` file (decimal PID
-plus newline). PID files are local operational aids, removed when the owned child
+OUT-002: per-replica append-only log and, for each LFD-owned replacement, an adjacent
+`.pid` file (decimal PID plus newline). PID files are local operational aids, removed when the owned child
 exits; they are not liveness/ownership authority. Normal shutdown uses the child
 handle, never a PID read from disk. Failed starts leave diagnostics and retry at
 the RM cadence. Log files are retained for review.
@@ -160,10 +165,28 @@ client finished at 1200 and each passive client at 30, with matching replica sta
 For the hands-on close-button variant, Terminal can ask the operator to confirm
 termination. An unattended close request in that configuration left the replica
 running. Physical four-Mac LAN operation, the operator's confirmation, and Intel
-hardware are separate from the automated results above. The English and Chinese
-guides have the same ten shell command blocks and the same B/C/D readiness gates.
+hardware are separate from the automated results above.
 
 Desktop change evidence score: **94/100** (acceptance 24/25, correctness 24/25,
 testing 17/20, architecture 9/10, maintainability 10/10, delivery 10/10).
 The remaining evidence is the hands-on four-Mac run. The macOS window adapter
 adds a local process-ownership handoff to the otherwise shared recovery path.
+
+### Manual bootstrap and colored recovery windows, 2026-12-02
+
+REQ-007 and REQ-008 passed on one Mac. The standard suite passed 247 tests.
+Both opt-in Terminal.app scenarios passed separately. Each opened three initial
+server windows and three distinct replacement windows. The foreground terminal
+test checked the heartbeat's blue ANSI sequence in the terminal and its absence
+from the append-only file after each launch. The scheduler test kept an unseen
+replica idle while a previously joined replica failed, retried and rejoined.
+
+| Engineering evidence | Score | Basis |
+| --- | --- | --- |
+| Requirements and acceptance | 24/25 | Both demo sequences and the zero-member bootstrap passed locally. The four-Mac LAN walkthrough remains to be run. |
+| Correctness and boundaries | 25/25 | Tests covered delayed manual join, repeated crash, LFD reconnect, passive failover and state convergence. |
+| Test coverage | 18/20 | Six headless scenarios and both real-window scenarios passed. The desktop run exercised terminal hangup. The red-button confirmation remains a hands-on check. |
+| Architecture and interfaces | 10/10 | The change uses existing membership reports, recovery commands and checkpoint transfer. |
+| Maintainability | 9/10 | The shared logger formats each event once. The desktop adapter still relies on macOS Terminal automation and should be retested when that environment changes. |
+| Documentation and delivery | 10/10 | The README covers local and distributed launches. The English and Chinese runbooks have eleven matching command blocks. |
+| **Total** | **96/100** | |

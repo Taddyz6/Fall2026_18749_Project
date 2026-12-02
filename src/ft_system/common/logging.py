@@ -50,13 +50,18 @@ class EventLogger:
         stream: TextIO = sys.stdout,
         clock: Callable[[], str] = default_clock,
         use_color: bool | None = None,
+        *,
+        plain_stream: TextIO | None = None,
     ) -> None:
         self._stream = stream
+        self._plain_stream = plain_stream
         self._clock = clock
         self._use_color = stream.isatty() if use_color is None else use_color
 
     def _write(self, text: str, color: str | None = None) -> None:
         line = f"[{self._clock()}] {text}"
+        if self._plain_stream is not None:
+            print(line, file=self._plain_stream, flush=True)
         if self._use_color and color is not None:
             line = f"{_COLORS[color]}{line}{_RESET}"
         print(line, file=self._stream, flush=True)

@@ -18,12 +18,12 @@ async def connect(rm, name, kind):
 
 
 def manager(enabled=True):
-    return RmApp(RmConfig("127.0.0.1", "127.0.0.1", 0, .2), "active", ["S1"], ["C1"],
+    return RmApp(RmConfig("127.0.0.1", "127.0.0.1", 0, .2), "active", ["S1", "S2"], ["C1"],
                  EventLogger(stream=io.StringIO(), use_color=False),
-                 recovery=RecoveryConfig(enabled, .05, .08), lfd_servers={"LFD1": "S1"})
+                 recovery=RecoveryConfig(enabled, .05, .08), lfd_servers={"LFD1": "S1", "LFD2": "S2"})
 
 
-async def test_recovery_waits_for_gfd_retries_failure_and_stops_on_membership():
+async def test_recovery_only_restarts_previous_members_retries_failure_and_stops_on_rejoin():
     rm = manager()
     await rm.start()
     writers = []
@@ -34,6 +34,13 @@ async def test_recovery_waits_for_gfd_retries_failure_and_stops_on_membership():
             await read_message_with_timeout(lfd, .1)
         _, gfd = await connect(rm, "GFD", "gfd")
         writers.append(gfd)
+        unused_lfd, unused_writer = await connect(rm, "LFD2", "lfd")
+        writers.append(unused_writer)
+        await write_message(gfd, build_membership_report([]))
+        with pytest.raises(TimeoutError):
+            await read_message_with_timeout(lfd, .2)
+        await write_message(gfd, build_membership_report(["S1"]))
+        await eventually(lambda: rm.membership == ["S1"])
         started = asyncio.get_running_loop().time()
         await write_message(gfd, build_membership_report([]))
         command = await read_message_with_timeout(lfd, 1)
@@ -50,6 +57,8 @@ async def test_recovery_waits_for_gfd_retries_failure_and_stops_on_membership():
         with pytest.raises(TimeoutError):
             await read_message_with_timeout(lfd, .2)
         assert not rm.policy.ready  # Process existence/membership does not imply state readiness.
+        with pytest.raises(TimeoutError):
+            await read_message_with_timeout(unused_lfd, .1)
     finally:
         await asyncio.gather(*(close_writer(w) for w in writers))
         await rm.close()
@@ -62,6 +71,8 @@ async def test_missing_replica_recovers_after_lfd_reconnect_and_gfd_loss_pauses_
     try:
         _, gfd = await connect(rm, "GFD", "gfd")
         writers.append(gfd)
+        await write_message(gfd, build_membership_report(["S1"]))
+        await eventually(lambda: rm.membership == ["S1"])
         await write_message(gfd, build_membership_report([]))
         lfd, writer = await connect(rm, "LFD1", "lfd")
         writers.append(writer)

@@ -9,7 +9,7 @@ port = 7300
 # (re)launched one. Keeps "i_am_ready = 0; logged ..." visible during the demo.
 transfer_delay = 2.0
 
-# LFDs start and restart their local replicas only on RM commands.
+# Start servers by hand. After a joined replica fails, RM asks its LFD to restart it.
 [recovery]
 enabled = true
 restart_delay = 1.0

@@ -70,31 +70,40 @@ class Run:
         self.config_path.write_text(config, encoding="utf-8")
         self.environment = os.environ | {"PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"}
         self.processes, self.handles, self.rounds = {}, [], []
+        self.initial_pids = {}
 
     def launch(self, name, component, *args):
-        assert component != "server", "Only the LFD may start/restart replicas in an M5 test"
-        output = (self.output / f"{name}.log").open("w", encoding="utf-8")
+        assert name not in self.processes, f"the harness may only start {name} once"
+        output = (self.output / f"{name}.log").open("a", encoding="utf-8")
         self.handles.append(output)
         self.processes[name] = subprocess.Popen(
             [sys.executable, "-m", f"ft_system.{component}.main", "--config", str(self.config_path), *args],
             cwd=ROOT, env=self.environment, stdout=output, stderr=subprocess.STDOUT,
         )
+        return self.processes[name].pid
+
+    def start_initial_replica(self, replica):
+        return self.launch(replica, "server", "--server-id", replica)
 
     def log(self, name):
         path = self.output / f"{name}.log"
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def pid(self, replica):
+    def managed_pid(self, replica):
         try:
             return int((self.output / f"{replica}.pid").read_text())
         except FileNotFoundError:
             return None
 
+    def pid(self, replica):
+        return self.managed_pid(replica) or self.initial_pids.get(replica)
+
     def wait_for(self, predicate, label, timeout=15):
         deadline = time.monotonic() + timeout
         while not predicate():
             failed = {name: p.returncode for name, p in self.processes.items()
-                      if p.poll() is not None and (name not in CLIENTS or p.returncode != 0)}
+                      if p.poll() is not None and (name not in CLIENTS or p.returncode != 0)
+                      and (name not in REPLICAS or name in self.initial_pids)}
             if failed:
                 raise AssertionError(f"unexpected process exits {failed}; inspect {self.output}")
             if time.monotonic() >= deadline:
@@ -129,13 +138,18 @@ class Run:
         self.wait_for(lambda: "RM: 0 members" in self.log("RM"), "clean RM startup")
         self.launch("GFD", "gfd")
         self.wait_for(lambda: self.log("RM").count("RM: 0 members") >= 2, "initial GFD membership")
-        order = [self.first] + [r for r in REPLICAS if r != self.first]
-        for replica in order:
+        for replica in REPLICAS:
             lfd = f"LFD{replica[1:]}"
             self.launch(lfd, "lfd", "--lfd-id", lfd,
                         "--replica-log", str(self.output / f"{replica}.log"))
+        self.wait_for(lambda: all(f"RM: LFD{i} registered" in self.log("RM") and
+                                  f"GFD: registered LFD{i}" in self.log("GFD") for i in (1, 2, 3)),
+                      "all detectors registered before starting any replica")
+        for replica in [self.first, *(r for r in REPLICAS if r != self.first)]:
+            self.initial_pids[replica] = self.start_initial_replica(replica)
             self.wait_for(lambda: f"RM: {replica} is ready" in self.log("RM"), f"{replica} initially ready")
         self.wait_for(self.ready, "three ready replicas")
+        assert "to ensure replica" not in self.log("RM"), "an initial replica was started by recovery"
         if self.mode == "passive":
             assert self.primary() == self.first
         for client in CLIENTS:
@@ -154,6 +168,7 @@ class Run:
         started = time.monotonic()
         # Actual crash fault. No test-harness call starts the replacement.
         self.inject_crash(replica, old_pid)
+        self.initial_pids.pop(replica, None)
         rm_log = lambda: self.log("RM")[offsets["RM"]:]
         self.wait_for(lambda: "RM: 2 members" in rm_log(), f"{replica} removal")
         # Reply confirmation and process launch can occur within one polling tick.
@@ -162,6 +177,7 @@ class Run:
         self.wait_for(lambda: self.pid(replica) not in (None, old_pid), f"{replica} auto-relaunch")
         new_pid = self.pid(replica)
         self.wait_for(lambda: self.ready() and f"RM: {replica} is ready" in rm_log(), "three ready replicas again")
+        assert f"asking LFD{replica[1:]} to ensure replica {replica} is running" in rm_log()
         membership_lines = rm_log().splitlines()
         removed = datetime.fromisoformat(next(line[1:24] for line in membership_lines if "RM: 2 members" in line))
         rejoined = datetime.fromisoformat(next(line[1:24] for line in membership_lines if "RM: 3 members" in line))
@@ -229,9 +245,10 @@ class Run:
                 "final_states": {r: self.state(r) for r in REPLICAS}}
 
     def close(self):
-        # Stop RM first so teardown cannot trigger a new recovery. LFDs own/reap servers.
-        names = [name for name in ("RM", *CLIENTS, "LFD1", "LFD2", "LFD3", "GFD") if name in self.processes]
-        children = [pid for replica in REPLICAS if (pid := self.pid(replica)) is not None]
+        # Stop RM before either the LFD-owned replacements or our original server processes.
+        names = [name for name in ("RM", *CLIENTS, "LFD1", "LFD2", "LFD3", *REPLICAS, "GFD")
+                 if name in self.processes]
+        children = [pid for replica in REPLICAS if (pid := self.managed_pid(replica)) is not None]
         try:
             for name in names:
                 process = self.processes[name]

@@ -52,14 +52,29 @@ See the [M4 guide](docs/milestone-4-instructions.md) for the 11-window demo sequ
 
 ## Milestone 5
 
-M5 adds RM-directed **automatic recovery** in active and warm-passive modes. Enable
-`[recovery]` with the M5 configs: the RM asks the replica's local LFD to start its
-server child, then the existing M4 checkpoint/readiness flow restores its state.
-Repeated launch commands do not create duplicate children. Recovered passive
-primaries return as backups; the initial primary can be any replica by starting
-its LFD first. On a Mac the four-host configs open each managed server in its
-own Terminal window. Press Control+C there or close the server window to trigger
-recovery. The LFD uses its local interpreter/config and records the server log.
+M5 uses **manual startup and automatic recovery** in active and warm-passive modes.
+
+1. On A start RM, then GFD. On B, C and D start LFD1, LFD2 and LFD3 in any order.
+   With all three detectors registered, RM and GFD show `0 members` until you start a server.
+2. On B, C and D open a second Terminal window and manually start S1, S2 and S3
+   respectively. In passive mode start your chosen primary's **server** first and wait
+   for RM to show it ready, then start the other two. Once all three are ready, start C1–C3 on A.
+3. Press **Control+C** in a server window. Its LFD reports the loss to GFD, GFD
+   updates RM, and RM asks that LFD to relaunch the replica. On the distributed Mac
+   configs a **new Terminal window** opens on that replica's host. The new process
+   installs a checkpoint and rejoins. You can stop it again in its new window.
+   A recovered passive primary rejoins as a backup.
+
+For example, on C run these commands in **two separate terminals**, following steps 1 and 2.
+Both the original S2 window and its replacements show colored events. The same events
+append as plain text to `logs/m5-active/S2.log`.
+
+```bash
+.venv/bin/python -m ft_system.lfd.main --config configs/m5.active.distributed.toml --lfd-id LFD2 --replica-log logs/m5-active/S2.log
+.venv/bin/python -m ft_system.server.main --config configs/m5.active.distributed.toml --server-id S2 --log-file logs/m5-active/S2.log
+```
+
+**One-command local tests** run from the repo root after installing the project.
 
 ```bash
 .venv/bin/python scripts/m5_smoke.py
@@ -67,11 +82,18 @@ recovery. The LFD uses its local interpreter/config and records the server log.
 .venv/bin/python scripts/m5_smoke.py --demo-timing
 ```
 
-The smoke test runs the 11 real application processes, injects three successive
-crashes in each mode, checks continuous client progress and state recovery, and
-writes evidence in a fresh directory under `logs/m5-smoke/`. Only LFDs relaunch
-replicas. Each client completes 240 requests in the test; the live demo runs
-indefinitely. The pytest suite repeats both modes with S1, S2 and S3 starting first.
+To see the original windows and the automatic replacements on a single Mac, run
+the desktop test. It starts the initial replicas for you and exercises both modes.
+
+```bash
+M5_TEST_TERMINAL=1 .venv/bin/python -m pytest -q tests/integration/test_m5_mac_terminal.py
+```
+
+The smoke test starts all 11 application processes, including one direct CLI launch
+per server. It injects three successive crashes in each mode, checks client progress
+and state recovery, and saves the results under `logs/m5-smoke/`. Only LFDs launch
+replacements. Each client completes 240 requests in the default test. The live demo
+runs indefinitely. Pytest repeats both modes with S1, S2 and S3 starting first.
 `--demo-timing` keeps the demo's original recovery/heartbeat/checkpoint periods and
 timeouts, using 1200 active or 30 passive requests per client. Passive replies
 follow the checkpoint period; both modes require every reply value and final
@@ -79,8 +101,9 @@ counter to equal the number of completed requests.
 
 Use the [English four-computer guide](docs/milestone-5-instructions.md) or
 [中文四机演示文档](docs/milestone-5-instructions_zh.md) for exact startup, PID-based
-fault injection, recovery observations and shutdown commands. See the
-[design/contracts](docs/m5-design.md) and [verification report](docs/m5-verification.md).
+fault injection, recovery observations and shutdown commands. The
+[M5 design and bootstrap test results](docs/m5-design.md) cover the current startup flow.
+The [original verification report](docs/m5-verification.md) records the initial M5 implementation.
 The [pre-push review](docs/m5-review-verification.md) records the additional fixes
 and their regression evidence.
 The [passive confirmation report](docs/m5-passive-commit-verification.md) records

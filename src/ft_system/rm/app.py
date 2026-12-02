@@ -59,6 +59,7 @@ class RmApp:
         self._lfd_servers = dict(lfd_servers or {})
         self._lfds: dict[str, _Peer] = {}
         self._membership_known = False
+        self._seen_members: set[str] = set()
         self._restart_due: dict[str, float] = {}
         self._recovery_wake = asyncio.Event()
         self._recovery_dispatcher: asyncio.Task | None = None
@@ -167,6 +168,8 @@ class RmApp:
                 if kind == "server" and self._servers.get(ident) is not peer:
                     raise ProtocolError("stale server session")
                 if kind == "gfd" and message["type"] == MessageType.MEMBERSHIP_REPORT:
+                    if self._gfd is not peer:
+                        raise ProtocolError("stale GFD session")
                     await self._on_membership(message["payload"]["members"])
                 elif (kind == "server" and message["type"] == MessageType.REPLICA_STATUS
                       and message["source"] == ident):
@@ -212,6 +215,7 @@ class RmApp:
             raise ProtocolError(f"GFD reported unknown replicas: {', '.join(sorted(unknown))}")
         self.logger.membership(sorted(members), "RM")
         self._membership_known = True
+        self._seen_members.update(members)
         before = self.policy.view()
         if self.policy.set_members(members, self._reported):
             await self._publish(before)
@@ -222,8 +226,9 @@ class RmApp:
         now = asyncio.get_running_loop().time()
         wanted = set()
         if self.recovery.enabled and self._gfd is not None and self._membership_known:
-            wanted = {lfd for lfd in self._lfds
-                      if self._lfd_servers[lfd] not in self.policy.members}
+            # Operators start each replica once. Only a previously observed member can fail.
+            missing = self._seen_members.difference(self.policy.members)
+            wanted = {lfd for lfd in self._lfds if self._lfd_servers[lfd] in missing}
         for lfd in set(self._restart_due) - wanted:
             del self._restart_due[lfd]
         for lfd in wanted - self._restart_due.keys():

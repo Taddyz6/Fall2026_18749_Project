@@ -42,9 +42,7 @@ nc -vz 192.168.1.42 7300
 nc -vz 192.168.1.42 7200
 ```
 
-On B, C and D, start only the LFD. When RM requests a server, the LFD opens its local server window with live logs. If macOS asks for permission to control Terminal, choose **Allow**.
-
-**B starts LFD1 first.**
+**Start all three LFDs.** B, C and D each run their own command in a Terminal window, in any order.
 
 ```bash
 # B
@@ -53,16 +51,12 @@ On B, C and D, start only the LFD. When RM requests a server, the LFD opens its 
   --lfd-id LFD1 --replica-log logs/m5-active/S1.log
 ```
 
-When **A** sees `S1 is ready` in the RM window, tell **C** to start LFD2.
-
 ```bash
 # C
 .venv/bin/python -m ft_system.lfd.main \
   --config configs/m5.active.distributed.toml \
   --lfd-id LFD2 --replica-log logs/m5-active/S2.log
 ```
-
-When **A** sees `S2 is ready`, tell **D** to start LFD3.
 
 ```bash
 # D
@@ -71,7 +65,20 @@ When **A** sees `S2 is ready`, tell **D** to start LFD3.
   --lfd-id LFD3 --replica-log logs/m5-active/S3.log
 ```
 
-When **A** sees `S3 is ready` and confirms `ready: S1, S2, S3`, start C1, C2 and C3 in three separate terminals on A.
+**A shows the clean bootstrap.** Look for `LFD1 registered`, `LFD2 registered` and `LFD3 registered` on RM and all three registrations on GFD. Membership stays at `0 members` while you show the TA.
+
+**Start the three servers by hand.** Leave the LFDs running. B, C and D each open a second Terminal and run their own line. To show membership growing one replica at a time, wait for RM to mark each replica ready before starting the next.
+
+```bash
+# B
+.venv/bin/python -m ft_system.server.main --config configs/m5.active.distributed.toml --server-id S1 --log-file logs/m5-active/S1.log
+# C
+.venv/bin/python -m ft_system.server.main --config configs/m5.active.distributed.toml --server-id S2 --log-file logs/m5-active/S2.log
+# D
+.venv/bin/python -m ft_system.server.main --config configs/m5.active.distributed.toml --server-id S3 --log-file logs/m5-active/S3.log
+```
+
+Once RM shows `ready: S1, S2, S3`, start C1, C2 and C3 in three separate terminals on A.
 
 ```bash
 .venv/bin/python -m ft_system.client.main --config configs/m5.active.distributed.toml --client-id C1 --interval 0.2
@@ -83,19 +90,21 @@ When **A** sees `S3 is ready` and confirms `ready: S1, S2, S3`, start C1, C2 and
 
 In each round, press `Control+C` in the target **server window**, or click its red close button and confirm **Terminate**. Keep the LFDs and clients running. While RM shows two members, **A** shows the TA a fresh reply in each of C1, C2 and C3. A calls the next round only when RM again shows **`ready: S1, S2, S3`**.
 
+The first fault stops the server you started by hand. Each recovery opens a new Terminal window on the same Mac. Choose **Allow** if macOS asks for permission to control Terminal. Both the original and replacement windows show colored events, and the same log file accumulates plain-text copies.
+
 ### Active demo
 
 Start once all three clients have received replies. The TA can choose any replica for the first round. This example starts with S2 on C.
 
 1. **C stops S2.** LFD2 detects the failure and GFD updates membership. A shows RM's `asking LFD2 to ensure replica S2 is running`. C shows the new S2 window that opens automatically and the new PID in LFD2's log.
-2. **C stops S2 again in the new window from round one.** C shows the replacement logging requests, printing `installed checkpoint`, replaying the outstanding requests and resuming replies.
+2. **C stops S2 again in the new window from round one.** Watch the next replacement log requests while unready. On receipt of a checkpoint it replays outstanding requests and resumes replies. The `installed checkpoint` line confirms the state transfer completed.
 3. **D stops a different replica, S3.** D shows S3 restarting automatically and recovering its state. A confirms all three replicas are ready. Each client delivers one reply per request. The other replicas return the same value and the client logs `Discarded duplicate reply`.
 
 ### Passive demo
 
-Shut down Active in the order **three clients → RM → LFDs on B, C and D → GFD**. Each LFD stops its server on exit. Repeat startup with `configs/m5.passive.distributed.toml` and `logs/m5-passive/`.
+Shut down Active in the order **three clients → RM → three LFDs → surviving manually started servers → GFD**. Each LFD stops the replacement it owns. Press `Control+C` in any original server window still running.
 
-Start the designated primary's LFD first and wait for its replica to become ready before starting the others. Here B starts LFD1 first to make S1 primary. Before round one, A shows replies in all three client windows and B shows S1 sending checkpoints to S2 and S3.
+Repeat the commands above with `m5.passive.distributed.toml` in place of `m5.active.distributed.toml` and use `logs/m5-passive/` for both log options. Start RM, GFD and all three LFDs and show zero members. To make S1 primary, B **starts server S1 by hand first**. Wait for RM to show S1 as primary and ready before C and D start S2 and S3. To choose S2 or S3, start that server first instead. Once all three replicas are ready, A starts the clients. Before round one, show replies from all three clients and S1 sending checkpoints to S2 and S3.
 
 1. **B stops primary S1.** A identifies the newly elected primary in RM and shows `primary changed` followed by replies in all three clients. The new primary keeps sending checkpoints. B shows `role = backup` and `installed checkpoint` in the new S1 window.
 2. **B stops S1 again in its new window.** This time S1 is the recovered backup. The current primary keeps replying and sending checkpoints to the other backup. B shows S1 returning automatically as a backup again.
@@ -112,16 +121,17 @@ All three clients keep looping and retry the same request number on failover. Sh
 | Symptom | What to check |
 | --- | --- |
 | `nc` reports `Connection refused` or `timed out` | For a refusal, check the corresponding RM or GFD on A. For a timeout, check A's IP, the LAN and the firewall. |
-| LFD starts but no server window opens | Check that RM has received GFD membership and the LFD registration. In System Settings → Privacy & Security → Automation, allow the launching app to control Terminal. |
+| A previously joined replica exits but no replacement window opens | Check the GFD removal, RM's `asking LFD…` line and the local LFD launch result. In System Settings → Privacy & Security → Automation, allow the launching app to control Terminal. |
 | Three members but fewer than three ready | Check the replacement's `installed checkpoint`, the sender's logs and checkpoint ports 8201–8203. |
 | Passive heartbeats continue but replies wait | Check that the current backups installed the checkpoint and sent their ACKs. |
 
-For a headless run, set `[recovery].mac_terminal = false`. On C, for example, `tail -F logs/m5-active/S2.log` shows S2's log and `kill -KILL "$(cat logs/m5-active/S2.pid)"` stops S2.
+For a headless run, set `[recovery].mac_terminal = false`. First press `Control+C` in S2's foreground terminal. After automatic recovery, `tail -F logs/m5-active/S2.log` on C follows its output and `kill -KILL "$(cat logs/m5-active/S2.pid)"` stops the replacement. The LFD creates the PID file when it launches a replacement.
 
 Run pytest and the smoke demo locally. Smoke logs go to `logs/m5-smoke/`.
 
 ```bash
 .venv/bin/python -m pytest -q
+.venv/bin/python scripts/m5_smoke.py
 .venv/bin/python scripts/m5_smoke.py --demo-timing
 ```
 

@@ -1,5 +1,6 @@
 """Opt-in four-host scenarios on one Mac using real Terminal.app windows."""
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -7,6 +8,8 @@ import sys
 
 import pytest
 
+from ft_system.lfd.supervisor import ReplicaSupervisor
+from ft_system.lfd.terminal import launch_terminal
 from scripts.m5_smoke import Run, scenario
 
 
@@ -22,8 +25,9 @@ def terminal_script(script, *args):
                           capture_output=True, text=True, timeout=15).stdout.strip()
 
 
-def replica_window(run, replica):
-    pid = run.pid(replica)
+def replica_window(run, replica, pid=None):
+    if pid is None:
+        pid = run.pid(replica)
     info = subprocess.check_output(
         ["/bin/ps", "-p", str(pid), "-o", "tty=,pgid=,tpgid=,command="], text=True,
     ).strip()
@@ -44,12 +48,24 @@ def replica_window(run, replica):
 
 
 @pytest.mark.parametrize("mode", ["active", "passive"])
-def test_real_mac_windows_recover_with_clients(tmp_path, mode, monkeypatch):
+async def test_real_mac_windows_recover_with_clients(tmp_path, mode, monkeypatch):
     run = Run(mode, tmp_path / mode, first="S2", demo_timing=True)
     run.config_path.write_text(run.config_path.read_text().replace("[recovery]", "[recovery]\nmac_terminal = true"))
     windows = set()
     previous = {}
     actions = iter(("interrupt", "close", "interrupt"))
+    originals = []
+    loop = asyncio.get_running_loop()
+
+    def start_initial_replica(replica):
+        # Act as the operator running the server CLI directly in a new terminal.
+        argv = [sys.executable, "-m", "ft_system.server.main", "--config", str(run.config_path),
+                "--server-id", replica]
+        launch = launch_terminal(argv, run.environment["PYTHONPATH"], run.output / f"{replica}.log", replica)
+        process = asyncio.run_coroutine_threadsafe(launch, loop).result()
+        originals.append(process)
+        windows.add(replica_window(run, replica, pid=process.pid))
+        return process.pid
 
     def fault(replica, pid):
         for name in ("S1", "S2", "S3"):
@@ -84,15 +100,19 @@ def test_real_mac_windows_recover_with_clients(tmp_path, mode, monkeypatch):
             if state == "true":
                 print(f"{mode}: confirm Terminate in the test {replica} window ({window})", flush=True)
 
+    monkeypatch.setattr(run, "start_initial_replica", start_initial_replica)
     monkeypatch.setattr(run, "inject_crash", fault)
     try:
-        result = scenario(run)
+        result = await asyncio.to_thread(scenario, run)
         for name in previous:
             windows.add(replica_window(run, name))
         assert len(windows) == 6  # Three original windows plus three replacements.
         assert result["status"] == "passed"
     finally:
-        run.close()
+        try:
+            await asyncio.to_thread(run.close)
+        finally:
+            await asyncio.gather(*(ReplicaSupervisor._stop_child(process) for process in originals))
         # Terminal profiles may keep finished windows visible after shell exit.
         for window in windows:
             terminal_script('''on run argv

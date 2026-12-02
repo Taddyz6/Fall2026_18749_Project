@@ -103,8 +103,9 @@ async def test_terminal_ctrl_c_window_close_and_lfd_shutdown(supervisor, monkeyp
                 while not await supervisor._already_listening():
                     await asyncio.sleep(.02)
             console = await asyncio.wait_for(asyncio.to_thread(os.read, master, 4096), 3)
-            assert b"heartbeat" in console
+            assert b"\x1b[34m" in console and b"heartbeat" in console
             await eventually(lambda: supervisor.log_path.read_text().count("receives heartbeat from LFD1") == len(pids))
+            assert b"\x1b[" not in supervisor.log_path.read_bytes()
             if action == "ctrl-c":
                 assert os.tcgetpgrp(master) == os.getpgid(pid)
                 os.write(master, b"\x03")
